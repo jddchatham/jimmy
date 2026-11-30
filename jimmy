@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""jimmy - interactive chat for ChatJimmy.ai.
+
+No arguments  -> ongoing interactive chat ('quit'/'exit'/Ctrl+C to leave)
+Any arguments -> passed through to jimmy-cli (one-shot mode, e.g. --chat "hi")
+
+Env overrides: JIMMY_MODEL (default llama3.1-8B), JIMMY_TOPK (default 8)
+"""
+
+import json
+import os
+import re
+import sys
+import urllib.request
+
+API = "https://chatjimmy.ai/api/chat"
+MODEL = os.environ.get("JIMMY_MODEL", "llama3.1-8B")
+TOPK = int(os.environ.get("JIMMY_TOPK", "8"))
+
+CLI = os.path.join(os.path.dirname(os.path.realpath(__file__)), "jimmy-cli")
+
+STAT_PATTERNS = [
+    re.compile(r"<!--stats-->(.*?)<!--/stats-->", re.DOTALL),
+    re.compile(r"<\|stats\|>(.*?)<\|/stats\|>", re.DOTALL),
+]
+
+EXIT_WORDS = {"quit", "exit", "/quit", "/exit"}
+
+
+def ask(history):
+    payload = json.dumps({
+        "messages": history,
+        "chatOptions": {"selectedModel": MODEL, "systemPrompt": "", "topK": TOPK},
+        "attachment": None,
+    }).encode()
+    req = urllib.request.Request(API, data=payload, headers={
+        "content-type": "application/json",
+        "origin": "https://chatjimmy.ai",
+        "referer": "https://chatjimmy.ai/",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+    })
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        body = resp.read().decode("utf-8", "replace")
+    for pat in STAT_PATTERNS:
+        if pat.search(body):
+            body = pat.sub("", body, count=1)
+            break
+    return body.strip()
+
+
+def interactive():
+    tty = sys.stdout.isatty()
+    bold = "\033[1m" if tty else ""
+    green = "\033[32m" if tty else ""
+    reset = "\033[0m" if tty else ""
+    history = []
+    print(f"{bold}jimmy{reset} — ChatJimmy.ai ({MODEL}) — type 'quit' or 'exit' to leave, Ctrl+C to quit")
+    while True:
+        try:
+            user = input(f"{green}you>{reset} ")
+        except (KeyboardInterrupt, EOFError):
+            print()
+            return
+        user = user.strip()
+        if not user:
+            continue
+        if user.lower() in EXIT_WORDS:
+            return
+        history.append({"role": "user", "content": user})
+        try:
+            reply = ask(history)
+        except KeyboardInterrupt:
+            print("\n(interrupted)")
+            return
+        except Exception as e:
+            history.pop()
+            print(f"error: {e}\n")
+            continue
+        history.append({"role": "assistant", "content": reply})
+        print(f"{bold}{green}jimmy>{reset} {reply}\n")
+
+
+def main():
+    if len(sys.argv) > 1:
+        os.execv(CLI, ["jimmy-cli", *sys.argv[1:]])
+    interactive()
+
+
+if __name__ == "__main__":
+    main()
